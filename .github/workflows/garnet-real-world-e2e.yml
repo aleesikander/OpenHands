@@ -1,0 +1,125 @@
+name: Garnet Real-World E2E
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Same-repository pull request number to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: garnet-t1-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
+
+jobs:
+  t1-cloud-proxy-after-local-switch:
+    name: T1 - Cloud proxy after Local switch
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'garnet-t1'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Resolve trusted pull request head
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr_number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pr_number="${EVENT_PR:-$INPUT_PR}"
+          if ! [[ "$pr_number" =~ ^[0-9]+$ ]]; then
+            echo "A numeric pull request number is required." >&2
+            exit 1
+          fi
+          pr_json="$(gh api "repos/$REPOSITORY/pulls/$pr_number")"
+          head_repo="$(jq -r '.head.repo.full_name // ""' <<<"$pr_json")"
+          head_sha="$(jq -r '.head.sha // ""' <<<"$pr_json")"
+          base_repo="$(jq -r '.base.repo.full_name // ""' <<<"$pr_json")"
+          if [[ "$head_repo" != "$REPOSITORY" || "$base_repo" != "$REPOSITORY" ]]; then
+            echo "T1 refuses fork pull requests before any repository secret is used." >&2
+            exit 1
+          fi
+          if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Pull request head SHA is invalid." >&2
+            exit 1
+          fi
+          echo "number=$pr_number" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Verify required secrets are configured
+        env:
+          GARNET_API_TOKEN: ${{ secrets.GARNET_API_TOKEN }}
+          OPENHANDS_CLOUD_API_KEY: ${{ secrets.OPENHANDS_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GARNET_API_TOKEN" ]] || { echo "GARNET_API_TOKEN is not configured." >&2; exit 1; }
+          [[ -n "$OPENHANDS_CLOUD_API_KEY" ]] || { echo "OPENHANDS_CLOUD_API_KEY is not configured." >&2; exit 1; }
+
+      - name: Garnet Runtime Review
+        uses: garnet-org/action@v2
+        with:
+          api_token: ${{ secrets.GARNET_API_TOKEN }}
+
+      - name: Check out exact pull request head
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.15.0
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Chromium system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Run T1 - real Cloud backend switch regression
+        env:
+          T1_OPENHANDS_CLOUD_API_KEY: ${{ secrets.OPENHANDS_CLOUD_API_KEY }}
+        run: npm run test:e2e:t1-cloud-proxy
+
+      - name: Upload safe T1 report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: t1-cloud-proxy-report-${{ steps.pr.outputs.head_sha }}
+          path: |
+            playwright-report-t1-cloud-proxy/
+            test-results-t1-cloud-proxy/results.json
+          if-no-files-found: warn
+          retention-days: 14
