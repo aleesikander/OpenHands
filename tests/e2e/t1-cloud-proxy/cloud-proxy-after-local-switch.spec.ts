@@ -8,6 +8,7 @@ import {
 
 const CLOUD_BACKEND_ID = "t1-openhands-cloud";
 const CLOUD_BACKEND_NAME = "OpenHands Cloud (T1)";
+const CLOUD_BACKEND_LABEL = /^OpenHands Cloud \(T1\)(?: – .+)?$/;
 const CLOUD_HOST = "https://app.all-hands.dev";
 const LOCAL_BACKEND_ID = "default-local";
 const HEALTH_PATH = "/api/keys/current";
@@ -44,11 +45,22 @@ async function activeBackendId(page: Page) {
 }
 
 async function selectBackend(page: Page, name: string) {
-  await page.getByTestId("backend-selector").click();
-  await page.getByRole("option", { name: new RegExp(name, "i") }).click();
+  const selector = page.getByTestId("backend-selector");
+  await selector.getByRole("combobox").click();
+  await selector
+    .getByRole("option", { name: new RegExp(name, "i") })
+    .click();
   await expect(page.getByTestId("home-chat-launcher")).toBeVisible({
     timeout: 20_000,
   });
+}
+
+function backendCombobox(page: Page) {
+  return page.getByTestId("backend-selector").getByRole("combobox");
+}
+
+async function expectEffectiveBackend(page: Page, value: string | RegExp) {
+  await expect(backendCombobox(page)).toHaveValue(value);
 }
 
 async function removeTestCloudBackend(page: Page) {
@@ -138,7 +150,7 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
   await expect(page.getByTestId("home-chat-launcher")).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByTestId("backend-selector")).toContainText("Local");
+  await expectEffectiveBackend(page, "Local");
   logMilestone("local backend ready");
 
   const healthResponses: Array<{ timestamp: number; status: number }> = [];
@@ -192,9 +204,7 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
     await page.reload({ waitUntil: "domcontentloaded" });
     logMilestone("frontend reloaded with Cloud selected");
     await expect.poll(() => activeBackendId(page)).toBe(CLOUD_BACKEND_ID);
-    await expect(page.getByTestId("backend-selector")).toContainText(
-      CLOUD_BACKEND_NAME,
-    );
+    await expectEffectiveBackend(page, CLOUD_BACKEND_LABEL);
     await expect
       .poll(
         () =>
@@ -218,7 +228,7 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
 
     await selectBackend(page, "Local");
     logMilestone("switched to Local");
-    await expect(page.getByTestId("backend-selector")).toContainText("Local");
+    await expectEffectiveBackend(page, "Local");
     logMilestone("Local active");
 
     // Ignore activation-time requests. Only native health cycles observed
@@ -247,7 +257,7 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
       })
       .toBeGreaterThanOrEqual(REQUIRED_CYCLES);
 
-    await expect(page.getByTestId("backend-selector")).toContainText("Local");
+    await expectEffectiveBackend(page, "Local");
 
     const firstCycle = postSwitchCycles.at(0);
     const lastRequiredCycle = postSwitchCycles.at(REQUIRED_CYCLES - 1);
