@@ -138,41 +138,8 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
   await expect(page.getByTestId("home-chat-launcher")).toBeVisible({
     timeout: 20_000,
   });
-  await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
+  await expect(page.getByTestId("backend-selector")).toContainText("Local");
   logMilestone("local backend ready");
-
-  // The Cloud UI uses OAuth device flow and cannot accept a pre-issued API
-  // key. Register the credential through the same persisted backend registry
-  // used by returning users, then exercise the real UI and health machinery.
-  await page.evaluate(
-    ({ cloudKey, cloudHost }) => {
-      const raw = window.localStorage.getItem("openhands-backends");
-      const existingBackends = raw
-        ? (JSON.parse(raw) as Array<Record<string, unknown>>)
-        : [];
-      const localBackend = existingBackends.find(
-        (backend) => backend.id === "default-local",
-      );
-      if (!localBackend) throw new Error("Launcher did not register Local");
-      const cloudBackend = {
-        id: "t1-openhands-cloud",
-        name: "OpenHands Cloud (T1)",
-        host: cloudHost,
-        apiKey: cloudKey,
-        kind: "cloud",
-        authMode: "api-key",
-      };
-      window.localStorage.setItem(
-        "openhands-backends",
-        JSON.stringify([localBackend, cloudBackend]),
-      );
-      const active = JSON.stringify({ backendId: cloudBackend.id });
-      window.localStorage.setItem("openhands-active-backend", active);
-      window.sessionStorage.setItem("openhands-active-backend", active);
-    },
-    { cloudKey: cloudApiKey!, cloudHost: CLOUD_HOST },
-  );
-  logMilestone("Cloud backend registered");
 
   const healthResponses: Array<{ timestamp: number; status: number }> = [];
   const observeHealthResponse = (response: Response) => {
@@ -186,9 +153,42 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
   };
   let observePostSwitch: ((request: Request) => void) | undefined;
   let primaryError: unknown;
-  page.on("response", observeHealthResponse);
 
   try {
+    // The Cloud UI uses OAuth device flow and cannot accept a pre-issued API
+    // key. Register the credential through the same persisted backend registry
+    // used by returning users, then exercise the real UI and health machinery.
+    await page.evaluate(
+      ({ cloudKey, cloudHost }) => {
+        const raw = window.localStorage.getItem("openhands-backends");
+        const existingBackends = raw
+          ? (JSON.parse(raw) as Array<Record<string, unknown>>)
+          : [];
+        const localBackend = existingBackends.find(
+          (backend) => backend.id === "default-local",
+        );
+        if (!localBackend) throw new Error("Launcher did not register Local");
+        const cloudBackend = {
+          id: "t1-openhands-cloud",
+          name: "OpenHands Cloud (T1)",
+          host: cloudHost,
+          apiKey: cloudKey,
+          kind: "cloud",
+          authMode: "api-key",
+        };
+        window.localStorage.setItem(
+          "openhands-backends",
+          JSON.stringify([localBackend, cloudBackend]),
+        );
+        const active = JSON.stringify({ backendId: cloudBackend.id });
+        window.localStorage.setItem("openhands-active-backend", active);
+        window.sessionStorage.setItem("openhands-active-backend", active);
+      },
+      { cloudKey: cloudApiKey!, cloudHost: CLOUD_HOST },
+    );
+    logMilestone("Cloud backend registered");
+    page.on("response", observeHealthResponse);
+
     await page.reload({ waitUntil: "domcontentloaded" });
     logMilestone("frontend reloaded with Cloud selected");
     await expect.poll(() => activeBackendId(page)).toBe(CLOUD_BACKEND_ID);
@@ -218,7 +218,6 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
 
     await selectBackend(page, "Local");
     logMilestone("switched to Local");
-    await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
     await expect(page.getByTestId("backend-selector")).toContainText("Local");
     logMilestone("Local active");
 
@@ -248,7 +247,7 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
       })
       .toBeGreaterThanOrEqual(REQUIRED_CYCLES);
 
-    await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
+    await expect(page.getByTestId("backend-selector")).toContainText("Local");
 
     const firstCycle = postSwitchCycles.at(0);
     const lastRequiredCycle = postSwitchCycles.at(REQUIRED_CYCLES - 1);

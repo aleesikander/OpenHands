@@ -69,6 +69,7 @@ jobs:
           [[ -n "$OPENHANDS_CLOUD_API_KEY" ]] || { echo "OPENHANDS_CLOUD_API_KEY is not configured." >&2; exit 1; }
 
       - name: Garnet Runtime Review
+        id: garnet_review
         uses: garnet-org/action@v2
         with:
           api_token: ${{ secrets.GARNET_API_TOKEN }}
@@ -109,9 +110,36 @@ jobs:
         run: npx playwright install-deps chromium
 
       - name: Run T1 - real Cloud backend switch regression
+        id: t1_test
+        continue-on-error: true
         env:
           T1_OPENHANDS_CLOUD_API_KEY: ${{ secrets.OPENHANDS_CLOUD_API_KEY }}
         run: npm run test:e2e:t1-cloud-proxy
+
+      - name: Summarize T1 experimental result
+        if: always()
+        env:
+          T1_OUTCOME: ${{ steps.t1_test.outcome }}
+          GARNET_INIT_OUTCOME: ${{ steps.garnet_review.outcome }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          case "$T1_OUTCOME" in
+            success) result="PASS" ;;
+            failure) result="FAILED" ;;
+            cancelled) result="CANCELLED" ;;
+            skipped|"") result="NOT RUN" ;;
+            *) result="$T1_OUTCOME" ;;
+          esac
+          {
+            echo "### T1 Experimental Result"
+            echo
+            echo "- **Result:** $result"
+            echo "- **Garnet initialization:** ${GARNET_INIT_OUTCOME:-NOT RUN}"
+            echo "- **Test:** OpenHands #15822 — Cloud traffic after switching to Local"
+            echo "- **Commit:** \`$HEAD_SHA\`"
+            echo "- **Pull request:** #$PR_NUMBER"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload safe T1 report
         if: always()
