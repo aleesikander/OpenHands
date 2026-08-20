@@ -46,6 +46,15 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare-test-matrix.outputs.matrix) }}
 
     steps:
+      - name: Garnet Runtime Review
+        if: >-
+          matrix.os == 'ubuntu-24.04' &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        uses: garnet-org/action@v2
+        with:
+          api_token: ${{ secrets.GARNET_API_TOKEN }}
+
       - name: Check out repository
         uses: actions/checkout@v7
 
