@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Request,
+  type Response,
+} from "@playwright/test";
 
 const CLOUD_BACKEND_ID = "t1-openhands-cloud";
 const CLOUD_BACKEND_NAME = "OpenHands Cloud (T1)";
@@ -13,19 +19,21 @@ interface ObservedHealthRequest {
   timestamp: number;
 }
 
-function isCloudHealthProxyRequest(request: Request): boolean {
+function isCloudHealthRequest(request: Request): boolean {
   try {
-    if (
-      request.method() !== "POST" ||
-      new URL(request.url()).pathname !== "/api/cloud-proxy"
-    ) {
-      return false;
-    }
-    const body = request.postDataJSON() as { path?: unknown } | null;
-    return body?.path === HEALTH_PATH;
+    const url = new URL(request.url());
+    return (
+      request.method() === "GET" &&
+      url.origin === new URL(CLOUD_HOST).origin &&
+      url.pathname === HEALTH_PATH
+    );
   } catch {
     return false;
   }
+}
+
+function logMilestone(message: string) {
+  console.log(`T1: ${message}`);
 }
 
 async function activeBackendId(page: Page) {
@@ -44,6 +52,8 @@ async function selectBackend(page: Page, name: string) {
 }
 
 async function removeTestCloudBackend(page: Page) {
+  if (page.isClosed()) return;
+
   try {
     if (await activeBackendId(page).catch(() => null) !== LOCAL_BACKEND_ID) {
       await selectBackend(page, "Local");
@@ -54,11 +64,13 @@ async function removeTestCloudBackend(page: Page) {
     const removeButton = page.getByTestId(
       `manage-backends-remove-${CLOUD_BACKEND_NAME}`,
     );
-    if (await removeButton.isVisible()) {
-      await removeButton.click();
-      await page.getByTestId("confirm-button").click();
+    if (await removeButton.isVisible({ timeout: 3_000 })) {
+      await removeButton.click({ timeout: 3_000 });
+      await page.getByTestId("confirm-button").click({ timeout: 3_000 });
     }
-    await page.getByTestId("manage-backends-done").click();
+    await page
+      .getByTestId("manage-backends-done")
+      .click({ timeout: 3_000 });
   } catch {
     // Fall through to isolated-storage cleanup below. Cleanup must not hide
     // the reproduction assertion that caused the UI to become unavailable.
@@ -66,33 +78,40 @@ async function removeTestCloudBackend(page: Page) {
     // The browser context and launcher state directory are test-isolated. This
     // fallback guarantees credential removal even if failure left the UI
     // unable to complete its normal removal flow.
-    await page
-      .evaluate(({ cloudId, localId }) => {
-        const raw = window.localStorage.getItem("openhands-backends");
-        const backends = raw
-          ? (JSON.parse(raw) as Array<{ id?: string }>)
-          : [];
-        window.localStorage.setItem(
-          "openhands-backends",
-          JSON.stringify(backends.filter((backend) => backend.id !== cloudId)),
-        );
-        window.localStorage.removeItem("openhands-backend-health");
-        const active = JSON.stringify({ backendId: localId });
-        window.localStorage.setItem("openhands-active-backend", active);
-        window.sessionStorage.setItem("openhands-active-backend", active);
-      }, { cloudId: CLOUD_BACKEND_ID, localId: LOCAL_BACKEND_ID })
-      .catch(() => undefined);
+    if (!page.isClosed()) {
+      await page
+        .evaluate(({ cloudId, localId }) => {
+          const raw = window.localStorage.getItem("openhands-backends");
+          const backends = raw
+            ? (JSON.parse(raw) as Array<{ id?: string }>)
+            : [];
+          window.localStorage.setItem(
+            "openhands-backends",
+            JSON.stringify(
+              backends.filter((backend) => backend.id !== cloudId),
+            ),
+          );
+          window.localStorage.removeItem("openhands-backend-health");
+          const active = JSON.stringify({ backendId: localId });
+          window.localStorage.setItem("openhands-active-backend", active);
+          window.sessionStorage.setItem("openhands-active-backend", active);
+        }, { cloudId: CLOUD_BACKEND_ID, localId: LOCAL_BACKEND_ID })
+        .catch(() => undefined);
+    }
   }
 
+  if (page.isClosed()) return;
   await expect
-    .poll(() =>
-      page.evaluate((cloudId) => {
-        const raw = window.localStorage.getItem("openhands-backends");
-        const backends = raw
-          ? (JSON.parse(raw) as Array<{ id?: string }>)
-          : [];
-        return backends.some((backend) => backend.id === cloudId);
-      }, CLOUD_BACKEND_ID),
+    .poll(
+      () =>
+        page.evaluate((cloudId) => {
+          const raw = window.localStorage.getItem("openhands-backends");
+          const backends = raw
+            ? (JSON.parse(raw) as Array<{ id?: string }>)
+            : [];
+          return backends.some((backend) => backend.id === cloudId);
+        }, CLOUD_BACKEND_ID),
+      { timeout: 3_000 },
     )
     .toBe(false);
 }
@@ -119,6 +138,8 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
   await expect(page.getByTestId("home-chat-launcher")).toBeVisible({
     timeout: 20_000,
   });
+  await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
+  logMilestone("local backend ready");
 
   // The Cloud UI uses OAuth device flow and cannot accept a pre-issued API
   // key. Register the credential through the same persisted backend registry
@@ -151,41 +172,69 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
     },
     { cloudKey: cloudApiKey!, cloudHost: CLOUD_HOST },
   );
+  logMilestone("Cloud backend registered");
 
-  const healthResponses: number[] = [];
-  page.on("response", (response) => {
-    if (isCloudHealthProxyRequest(response.request()) && response.ok()) {
-      healthResponses.push(Date.now());
+  const healthResponses: Array<{ timestamp: number; status: number }> = [];
+  const observeHealthResponse = (response: Response) => {
+    if (isCloudHealthRequest(response.request())) {
+      const observation = { timestamp: Date.now(), status: response.status() };
+      healthResponses.push(observation);
+      logMilestone(
+        `Cloud health request observed at ${new Date(observation.timestamp).toISOString()} with status ${observation.status}`,
+      );
     }
-  });
+  };
+  let observePostSwitch: ((request: Request) => void) | undefined;
+  let primaryError: unknown;
+  page.on("response", observeHealthResponse);
 
   try {
     await page.reload({ waitUntil: "domcontentloaded" });
+    logMilestone("frontend reloaded with Cloud selected");
     await expect.poll(() => activeBackendId(page)).toBe(CLOUD_BACKEND_ID);
     await expect(page.getByTestId("backend-selector")).toContainText(
       CLOUD_BACKEND_NAME,
     );
     await expect
-      .poll(() => healthResponses.length, {
-        message: "real Cloud health check should succeed before switching",
-        timeout: 30_000,
-      })
-      .toBeGreaterThan(0);
+      .poll(
+        () =>
+          healthResponses.some(
+            ({ status }) => status >= 200 && status < 300,
+          ),
+        {
+          message: "real Cloud health check should succeed before switching",
+          timeout: 30_000,
+        },
+      )
+      .toBe(true);
+    const initialHealthResponse = healthResponses.find(
+      ({ status }) => status >= 200 && status < 300,
+    );
+    if (!initialHealthResponse) throw new Error("Cloud health did not succeed");
+    logMilestone(
+      `Cloud health confirmed at ${new Date(initialHealthResponse.timestamp).toISOString()} with status ${initialHealthResponse.status}`,
+    );
+    logMilestone("Cloud active");
 
     await selectBackend(page, "Local");
+    logMilestone("switched to Local");
     await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
     await expect(page.getByTestId("backend-selector")).toContainText("Local");
+    logMilestone("Local active");
 
     // Ignore activation-time requests. Only native health cycles observed
     // after Local became active count toward the regression evidence.
     const postSwitchCycles: ObservedHealthRequest[] = [];
     let lastCycleAt = 0;
-    const observePostSwitch = (request: Request) => {
-      if (!isCloudHealthProxyRequest(request)) return;
+    observePostSwitch = (request: Request) => {
+      if (!isCloudHealthRequest(request)) return;
       const timestamp = Date.now();
       if (timestamp - lastCycleAt >= MIN_CYCLE_GAP_MS) {
         postSwitchCycles.push({ timestamp });
         lastCycleAt = timestamp;
+        logMilestone(
+          `post-switch health request ${postSwitchCycles.length} at ${new Date(timestamp).toISOString()}`,
+        );
       }
     };
     page.on("request", observePostSwitch);
@@ -199,7 +248,6 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
       })
       .toBeGreaterThanOrEqual(REQUIRED_CYCLES);
 
-    page.off("request", observePostSwitch);
     await expect.poll(() => activeBackendId(page)).toBe(LOCAL_BACKEND_ID);
 
     const firstCycle = postSwitchCycles.at(0);
@@ -210,13 +258,20 @@ test("inactive Cloud backend keeps health-checking after switching to Local (#15
     const observedSpan = lastRequiredCycle.timestamp - firstCycle.timestamp;
     expect(observedSpan).toBeGreaterThanOrEqual(MIN_OBSERVATION_SPAN_MS);
 
-    const timestamps = postSwitchCycles
-      .slice(0, REQUIRED_CYCLES)
-      .map(({ timestamp }) => new Date(timestamp).toISOString());
-    console.log(
-      `#15822 reproduced: ${REQUIRED_CYCLES} post-switch Cloud health cycles at ${timestamps.join(", ")}; active backend remained Local`,
-    );
+    logMilestone("reproduction confirmed");
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    await removeTestCloudBackend(page);
+    page.off("response", observeHealthResponse);
+    if (observePostSwitch) page.off("request", observePostSwitch);
+    logMilestone("cleanup started");
+    try {
+      await removeTestCloudBackend(page);
+      logMilestone("cleanup complete");
+    } catch (cleanupError) {
+      console.warn("T1: cleanup warning");
+      if (!primaryError) throw cleanupError;
+    }
   }
 });

@@ -58,16 +58,18 @@ export default defineConfig({
     command:
       "node -e \"const fs=require('node:fs'); fs.rmSync('.tmp/t1-cloud-proxy-state',{recursive:true,force:true});\" && " +
       [
-        "OH_CANVAS_SAFE_STATE_DIR=.tmp/t1-cloud-proxy-state",
+        "exec env",
+        `OH_CANVAS_SAFE_STATE_DIR=${shellQuote(".tmp/t1-cloud-proxy-state")}`,
         `LOCAL_BACKEND_API_KEY=${shellQuote(sessionApiKey)}`,
         `OH_CANVAS_SAFE_BACKEND_PORT=${shellQuote(backendPort)}`,
         "VITE_DO_NOT_TRACK=1",
         "VITE_ENABLE_BROWSER_TOOLS=false",
         `VITE_FRONTEND_PORT=${shellQuote(frontendPort)}`,
-        "npm run dev:minimal",
+        "node scripts/dev-safe.mjs",
       ].join(" "),
     url: `http://localhost:${frontendPort}/`,
     timeout: 120_000,
     reuseExistingServer: false,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 15_000 },
   },
 });
