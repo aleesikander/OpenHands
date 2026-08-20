@@ -39,6 +39,26 @@ function isValidBackend(value: unknown): value is Backend {
   );
 }
 
+/**
+ * Parse a backend-registry value received from browser storage without
+ * mutating storage. `null` means the value was corrupt and should be ignored;
+ * an empty array is a valid registry update.
+ */
+export function parseStoredBackendsValue(raw: string | null): Backend[] | null {
+  if (raw === null) return [];
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+
+    const valid = parsed.filter(isValidBackend);
+    if (parsed.length > 0 && valid.length === 0) return null;
+    return valid;
+  } catch {
+    return null;
+  }
+}
+
 function isLoopbackUrl(value: string): boolean {
   try {
     const { hostname } = new URL(value);

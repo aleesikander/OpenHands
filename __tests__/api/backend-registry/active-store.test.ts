@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetActiveStoreForTests,
   getActiveBackend,
+  getActiveSelection,
   getEffectiveLocalBackend,
+  getRegisteredBackends,
   NO_BACKEND_ID,
   setActiveSelection,
   setRegisteredBackends,
   subscribeActiveBackend,
+  subscribeRegistryStorageSync,
 } from "#/api/backend-registry/active-store";
 import { SEEDED_DEFAULT_BACKEND_ID } from "#/api/backend-registry/default-backend";
 import { MAX_CONSECUTIVE_FAILURES } from "#/api/backend-registry/health-storage";
@@ -34,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   __resetHealthStoreForTests();
   __resetActiveStoreForTests();
@@ -67,6 +71,16 @@ function markBackendUnhealthy(id: string): void {
   for (let i = 0; i < MAX_CONSECUTIVE_FAILURES; i += 1) {
     recordBackendFailure(id, new Error("connection failed"));
   }
+}
+
+function dispatchRegistryStorageUpdate(value: Backend[] | string): void {
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: BACKENDS_STORAGE_KEY,
+      newValue: typeof value === "string" ? value : JSON.stringify(value),
+      storageArea: window.localStorage,
+    }),
+  );
 }
 
 describe("active-store", () => {
@@ -187,6 +201,95 @@ describe("active-store", () => {
     unsubscribe();
     listener.mockClear();
     setActiveSelection(null);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("synchronizes backend additions from another tab and notifies subscribers once", () => {
+    setRegisteredBackends([localBackend]);
+    setActiveSelection({ backendId: localBackend.id });
+    const listener = vi.fn();
+    const unsubscribe = subscribeActiveBackend(listener);
+    const registryWrite = vi.spyOn(Storage.prototype, "setItem");
+
+    dispatchRegistryStorageUpdate([localBackend, secondLocalBackend]);
+
+    expect(getRegisteredBackends()).toEqual([localBackend, secondLocalBackend]);
+    expect(getActiveBackend().backend).toEqual(localBackend);
+    expect(getActiveSelection()).toEqual({ backendId: localBackend.id });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(registryWrite).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("synchronizes backend edits while preserving this tab's active selection", () => {
+    setRegisteredBackends([localBackend, secondLocalBackend]);
+    setActiveSelection({ backendId: secondLocalBackend.id });
+    const sessionSelection = window.sessionStorage.getItem(
+      ACTIVE_BACKEND_STORAGE_KEY,
+    );
+    const unsubscribe = subscribeActiveBackend(vi.fn());
+    const renamedLocal = { ...localBackend, name: "Renamed Local" };
+
+    dispatchRegistryStorageUpdate([renamedLocal, secondLocalBackend]);
+
+    expect(getRegisteredBackends()[0]).toEqual(renamedLocal);
+    expect(getActiveBackend().backend).toEqual(secondLocalBackend);
+    expect(window.sessionStorage.getItem(ACTIVE_BACKEND_STORAGE_KEY)).toBe(
+      sessionSelection,
+    );
+    unsubscribe();
+  });
+
+  it("uses the existing fallback when another tab removes the selected backend", () => {
+    setRegisteredBackends([cloudBackend, localBackend, secondLocalBackend]);
+    setActiveSelection({ backendId: cloudBackend.id, orgId: "org-2" });
+    const storageListener = vi.fn();
+    const unsubscribeActive = subscribeActiveBackend(vi.fn());
+    const unsubscribeStorage = subscribeRegistryStorageSync(storageListener);
+
+    dispatchRegistryStorageUpdate([localBackend, secondLocalBackend]);
+
+    expect(getActiveSelection()).toBeNull();
+    expect(getActiveBackend()).toEqual({ backend: localBackend, orgId: null });
+    expect(
+      window.sessionStorage.getItem(ACTIVE_BACKEND_STORAGE_KEY),
+    ).toBeNull();
+    expect(storageListener).toHaveBeenCalledTimes(1);
+    expect(storageListener.mock.calls[0]?.[0].active.backend).toEqual(
+      cloudBackend,
+    );
+    expect(storageListener.mock.calls[0]?.[1].active.backend).toEqual(
+      localBackend,
+    );
+    unsubscribeStorage();
+    unsubscribeActive();
+  });
+
+  it("ignores corrupt registry updates without changing the last valid snapshot", () => {
+    setRegisteredBackends([localBackend]);
+    setActiveSelection({ backendId: localBackend.id });
+    const listener = vi.fn();
+    const unsubscribe = subscribeActiveBackend(listener);
+
+    dispatchRegistryStorageUpdate("{not-json");
+    dispatchRegistryStorageUpdate(JSON.stringify({ not: "an array" }));
+    dispatchRegistryStorageUpdate(JSON.stringify([{ id: "invalid" }]));
+
+    expect(getRegisteredBackends()).toEqual([localBackend]);
+    expect(getActiveBackend().backend).toEqual(localBackend);
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("stops processing storage updates after the final subscriber unsubscribes", () => {
+    setRegisteredBackends([localBackend]);
+    const listener = vi.fn();
+    const unsubscribe = subscribeActiveBackend(listener);
+    unsubscribe();
+
+    dispatchRegistryStorageUpdate([localBackend, secondLocalBackend]);
+
+    expect(getRegisteredBackends()).toEqual([localBackend]);
     expect(listener).not.toHaveBeenCalled();
   });
 });

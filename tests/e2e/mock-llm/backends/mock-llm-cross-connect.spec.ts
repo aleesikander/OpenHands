@@ -462,6 +462,7 @@ test.describe("cross-connect: frontend-only → multiple backends", () => {
 
   test("connects to two separate backends and switches between them", async ({
     page,
+    context,
   }) => {
     // Two backend-only instances via uvx — very slow
     test.setTimeout(360_000);
@@ -559,6 +560,24 @@ test.describe("cross-connect: frontend-only → multiple backends", () => {
       timeout: 20_000,
     });
 
+    const backendAId = await readBackendIdByHost(page, beUrlA);
+    expect(backendAId, "backend A should be in the registry").toBeTruthy();
+
+    // Open a second tab before the shared registry changes. Its active
+    // backend is held in sessionStorage and must remain tab-scoped.
+    const otherTab = await context.newPage();
+    await suppressAnalytics(otherTab);
+    await otherTab.goto(feUrl, { waitUntil: "domcontentloaded" });
+    await dismissAnalyticsModal(otherTab);
+    await expect(otherTab.getByTestId("home-chat-launcher")).toBeVisible({
+      timeout: 20_000,
+    });
+    const otherTabSelector = otherTab.getByTestId("backend-selector");
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend A",
+    );
+    expect(await readActiveBackendId(otherTab, "session")).toBe(backendAId);
+
     // ── 6. Add Backend B via the dropdown menu ────────────────────────
     // Open the backend selector dropdown in the sidebar/footer
     await page.getByTestId("backend-selector").click();
@@ -595,6 +614,23 @@ test.describe("cross-connect: frontend-only → multiple backends", () => {
     await expect(page.getByTestId("add-backend-modal")).not.toBeVisible({
       timeout: 15_000,
     });
+
+    // Tab B receives the added registry entry while remaining active on A.
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend A",
+    );
+    await otherTabSelector.click();
+    const otherTabBackendB = otherTab.getByRole("option", {
+      name: /Backend B/i,
+    });
+    await expect(otherTabBackendB).toBeVisible({ timeout: 10_000 });
+    await otherTabBackendB.click();
+    await otherTab.waitForLoadState("domcontentloaded", { timeout: 20_000 });
+    await dismissAnalyticsModal(otherTab);
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend B",
+      { timeout: 20_000 },
+    );
 
     // ── 7. Switch to Backend B via the dropdown ───────────────────────
     // The dropdown should now list both backends. Click Backend B.
@@ -644,6 +680,65 @@ test.describe("cross-connect: frontend-only → multiple backends", () => {
     const list = page.getByTestId("manage-backends-list");
     await expect(list.getByText("Backend A")).toBeVisible({ timeout: 5_000 });
     await expect(list.getByText("Backend B")).toBeVisible({ timeout: 5_000 });
+
+    // Put Tab A back on A and prove the tabs retain independent selections.
+    await page.getByTestId("manage-backends-done").click();
+    await switchBackendViaSelector(page, "Backend A");
+    await expect(
+      page.getByTestId("backend-selector").getByRole("combobox"),
+    ).toHaveValue("Backend A", { timeout: 20_000 });
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend B",
+    );
+
+    // Keep Tab B's management view open while Tab A edits Backend A.
+    await otherTabSelector.click();
+    await otherTab.getByTestId("manage-backends-menu-item").click();
+    await expect(otherTab.getByTestId("manage-backends-modal")).toBeVisible({
+      timeout: 5_000,
+    });
+
+    await page.getByTestId("backend-selector").click();
+    await page.getByTestId("manage-backends-menu-item").click();
+    await page.getByTestId("manage-backends-edit-Backend A").click();
+    await expect(page.getByTestId("edit-backend-modal")).toBeVisible();
+    await page.getByTestId("edit-backend-name").fill("Backend A Renamed");
+    await page.getByTestId("edit-backend-submit").click();
+    await expect(page.getByTestId("edit-backend-modal")).not.toBeVisible({
+      timeout: 15_000,
+    });
+
+    const otherTabList = otherTab.getByTestId("manage-backends-list");
+    await expect(otherTabList.getByText("Backend A Renamed")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(
+      otherTabList.getByText("Backend A", { exact: true }),
+    ).toHaveCount(0);
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend B",
+    );
+
+    // Removing Tab B's selection from Tab A updates the shared registry and
+    // reconciles Tab B through the existing fallback policy.
+    await page.getByTestId("manage-backends-remove-Backend B").click();
+    await expect(page.getByTestId("confirmation-modal")).toBeVisible();
+    await page.getByTestId("confirm-button").click();
+
+    await expect(
+      otherTabList.getByText("Backend B", { exact: true }),
+    ).toHaveCount(0, { timeout: 10_000 });
+    await otherTab.getByTestId("manage-backends-done").click();
+    await expect(otherTabSelector.getByRole("combobox")).toHaveValue(
+      "Backend A Renamed",
+      { timeout: 20_000 },
+    );
+    await expect
+      .poll(() => readActiveBackendId(otherTab, "session"), {
+        message: "removed active backend should clear the tab selection",
+        timeout: 10_000,
+      })
+      .toBeNull();
   });
 });
 

@@ -8,6 +8,7 @@ import {
   setActiveSelection,
   setRegisteredBackends,
   subscribeActiveBackend,
+  subscribeRegistryStorageSync,
 } from "#/api/backend-registry/active-store";
 import { makeDefaultLocalBackend } from "#/api/backend-registry/default-backend";
 import {
@@ -85,6 +86,27 @@ export function ActiveBackendProvider({
       queryKey: QUERY_KEYS.WEB_CLIENT_CONFIG,
     });
   }, []);
+
+  React.useEffect(
+    () =>
+      subscribeRegistryStorageSync((previous, next) => {
+        const previousActive = previous.active;
+        const nextActive = next.active;
+        const activeConnectionChanged =
+          previousActive.backend.id !== nextActive.backend.id ||
+          previousActive.orgId !== nextActive.orgId ||
+          previousActive.backend.host !== nextActive.backend.host ||
+          previousActive.backend.apiKey !== nextActive.backend.apiKey ||
+          previousActive.backend.connectionRevision !==
+            nextActive.backend.connectionRevision;
+
+        if (!activeConnectionChanged) return;
+
+        applyTelemetrySelectionBoundary(previousActive, nextActive);
+        retryBootstrapProbe();
+      }),
+    [retryBootstrapProbe],
+  );
 
   const setActive = React.useCallback(
     (backendId: string, orgId?: string | null) => {

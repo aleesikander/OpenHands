@@ -1,5 +1,7 @@
 import { getBackendHealthEntry } from "./health-store";
 import {
+  BACKENDS_STORAGE_KEY,
+  parseStoredBackendsValue,
   readStoredActiveBackend,
   readStoredBackends,
   writeStoredActiveBackend,
@@ -12,6 +14,7 @@ import {
 } from "./url-selection";
 
 type Listener = () => void;
+type RegistryStorageListener = (previous: Snapshot, next: Snapshot) => void;
 
 interface Snapshot {
   backends: Backend[];
@@ -120,9 +123,56 @@ let snapshot: Snapshot = computeSnapshot(
 );
 
 const listeners = new Set<Listener>();
+const registryStorageListeners = new Set<RegistryStorageListener>();
+let isStorageListenerAttached = false;
 
 function notify(): void {
   listeners.forEach((listener) => listener());
+}
+
+function syncRegisteredBackendsFromStorage(backends: Backend[]): void {
+  const previous = snapshot;
+  let nextSelection = snapshot.selection;
+  const selectedBackendId = nextSelection?.backendId;
+
+  if (
+    selectedBackendId &&
+    !backends.some((backend) => backend.id === selectedBackendId)
+  ) {
+    nextSelection = null;
+    writeStoredActiveBackend(null);
+  }
+
+  snapshot = computeSnapshot(backends, nextSelection);
+  notify();
+  registryStorageListeners.forEach((listener) => listener(previous, snapshot));
+}
+
+function handleRegistryStorageEvent(event: StorageEvent): void {
+  if (
+    event.storageArea !== window.localStorage ||
+    event.key !== BACKENDS_STORAGE_KEY
+  ) {
+    return;
+  }
+
+  const backends = parseStoredBackendsValue(event.newValue);
+  if (backends === null) return;
+
+  syncRegisteredBackendsFromStorage(backends);
+}
+
+function updateStorageListener(): void {
+  if (typeof window === "undefined") return;
+
+  const shouldAttach = listeners.size > 0 || registryStorageListeners.size > 0;
+  if (shouldAttach && !isStorageListenerAttached) {
+    window.addEventListener("storage", handleRegistryStorageEvent);
+    isStorageListenerAttached = true;
+  } else if (!shouldAttach && isStorageListenerAttached) {
+    window.removeEventListener("storage", handleRegistryStorageEvent);
+    isStorageListenerAttached = false;
+  }
 }
 
 export function getActiveBackend(): ResolvedActiveBackend {
@@ -179,15 +229,33 @@ export function setRegisteredBackends(backends: Backend[]): void {
 
 export function subscribeActiveBackend(listener: Listener): () => void {
   listeners.add(listener);
+  updateStorageListener();
   return () => {
     listeners.delete(listener);
+    updateStorageListener();
+  };
+}
+
+export function subscribeRegistryStorageSync(
+  listener: RegistryStorageListener,
+): () => void {
+  registryStorageListeners.add(listener);
+  updateStorageListener();
+  return () => {
+    registryStorageListeners.delete(listener);
+    updateStorageListener();
   };
 }
 
 /** Test-only: re-read storage and clear listeners. */
 
 export function __resetActiveStoreForTests(): void {
+  if (typeof window !== "undefined" && isStorageListenerAttached) {
+    window.removeEventListener("storage", handleRegistryStorageEvent);
+    isStorageListenerAttached = false;
+  }
   const backends = readStoredBackends();
   snapshot = computeSnapshot(backends, readInitialSelection(backends));
   listeners.clear();
+  registryStorageListeners.clear();
 }
