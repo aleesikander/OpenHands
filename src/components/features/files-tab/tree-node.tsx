@@ -23,9 +23,12 @@ export function TreeNode({
 
   if (node.isDirectory) {
     return (
-      <li>
+      <li role="none">
         <button
           type="button"
+          role="treeitem"
+          aria-level={depth + 1}
+          aria-selected={false}
           onClick={() => setIsOpen((prev) => !prev)}
           aria-expanded={isOpen}
           data-testid={`file-tree-dir-${node.path}`}
@@ -49,7 +52,7 @@ export function TreeNode({
           <span className="truncate">{node.name}</span>
         </button>
         {isOpen && node.children.length > 0 && (
-          <ul>
+          <ul role="group">
             {node.children.map((child) => (
               <TreeNode
                 key={child.path}
@@ -67,9 +70,12 @@ export function TreeNode({
 
   const isSelected = selectedPath === node.path;
   return (
-    <li>
+    <li role="none">
       <button
         type="button"
+        role="treeitem"
+        aria-level={depth + 1}
+        aria-selected={isSelected}
         onClick={() => onSelectFile(node.path)}
         data-testid={`file-tree-file-${node.path}`}
         className={cn(
