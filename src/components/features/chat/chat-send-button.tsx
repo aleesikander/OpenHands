@@ -1,4 +1,6 @@
 import { ArrowUp } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { I18nKey } from "#/i18n/declaration";
 import { cn } from "#/utils/utils";
 
 export interface ChatSendButtonProps {
@@ -12,9 +14,12 @@ export function ChatSendButton({
   handleSubmit,
   disabled,
 }: ChatSendButtonProps) {
+  const { t } = useTranslation("openhands");
+
   return (
     <button
       type="button"
+      aria-label={t(I18nKey.CHAT_INTERFACE$TOOLTIP_SEND_MESSAGE)}
       className={cn(
         "flex items-center justify-center rounded-full border border-white size-8",
         disabled
