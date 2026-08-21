@@ -28,7 +28,12 @@ export function FileTreeView({
   }
 
   return (
-    <ul className="py-1 custom-scrollbar-always" data-testid="file-tree-view">
+    <ul
+      role="tree"
+      aria-label={t(I18nKey.COMMON$FILES)}
+      className="py-1 custom-scrollbar-always"
+      data-testid="file-tree-view"
+    >
       {root.children.map((child) => (
         <TreeNode
           key={child.path}

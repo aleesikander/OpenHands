@@ -46,6 +46,35 @@ describe("FileTreeView", () => {
     ).toBeInTheDocument();
   });
 
+  it("exposes the hierarchy and selection through tree semantics", async () => {
+    const user = userEvent.setup();
+    render(
+      <FileTreeView
+        paths={["README.md", "src/main.ts"]}
+        selectedPath="src/main.ts"
+        onSelectFile={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("tree", { name: "COMMON$FILES" })).toBeVisible();
+
+    const directory = screen.getByRole("treeitem", { name: "src" });
+    expect(directory).toHaveAttribute("aria-level", "1");
+    expect(directory).toHaveAttribute("aria-expanded", "false");
+
+    const rootFile = screen.getByRole("treeitem", { name: "README.md" });
+    expect(rootFile).toHaveAttribute("aria-level", "1");
+    expect(rootFile).toHaveAttribute("aria-selected", "false");
+
+    await user.click(directory);
+
+    expect(directory).toHaveAttribute("aria-expanded", "true");
+    const selectedFile = screen.getByRole("treeitem", { name: "main.ts" });
+    expect(selectedFile).toHaveAttribute("aria-level", "2");
+    expect(selectedFile).toHaveAttribute("aria-selected", "true");
+    expect(selectedFile.closest('[role="group"]')).not.toBeNull();
+  });
+
   it("calls onSelectFile with the file path when a file row is clicked", async () => {
     // Arrange
     const user = userEvent.setup();
