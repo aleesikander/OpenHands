@@ -61,6 +61,7 @@ describe("FileTreeView", () => {
     const directory = screen.getByRole("treeitem", { name: "src" });
     expect(directory).toHaveAttribute("aria-level", "1");
     expect(directory).toHaveAttribute("aria-expanded", "false");
+    expect(directory).toHaveAttribute("aria-selected", "false");
 
     const rootFile = screen.getByRole("treeitem", { name: "README.md" });
     expect(rootFile).toHaveAttribute("aria-level", "1");

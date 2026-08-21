@@ -28,6 +28,7 @@ export function TreeNode({
           type="button"
           role="treeitem"
           aria-level={depth + 1}
+          aria-selected={false}
           onClick={() => setIsOpen((prev) => !prev)}
           aria-expanded={isOpen}
           data-testid={`file-tree-dir-${node.path}`}
